@@ -174,6 +174,106 @@ func TestPackRerunDoesNotEmbedPriorArtifacts(t *testing.T) {
 	}
 }
 
+func TestPackTripletSiblingsNamedAfterVersionWithCustomOutput(t *testing.T) {
+	dir := setupModule(t)
+	outDir := t.TempDir()
+	// Custom output name unrelated to the version, with a dotted stem that the
+	// old filepath.Ext-based logic would mangle.
+	out := filepath.Join(outDir, "my.module.bundle.zip")
+
+	if err := Pack(Options{Dir: dir, Version: "v1.0.0", Output: out, Triplet: true}); err != nil {
+		t.Fatalf("Pack: %v", err)
+	}
+
+	// The .mod/.info must use the proxy-canonical <version> base, regardless of
+	// the zip's filename, so a file-based GOPROXY can resolve them.
+	for _, p := range []string{
+		out,
+		filepath.Join(outDir, "v1.0.0.mod"),
+		filepath.Join(outDir, "v1.0.0.info"),
+	} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("expected %s, missing: %v", p, err)
+		}
+	}
+	// The mangled names the old code produced must NOT exist.
+	for _, bad := range []string{"my.module.mod", "my.module.info", "my.module.bundle.mod"} {
+		if _, err := os.Stat(filepath.Join(outDir, bad)); err == nil {
+			t.Errorf("unexpected mis-named sibling: %s", bad)
+		}
+	}
+}
+
+func TestPackDoesNotEmbedStaleArtifactsWhenOutputOutsideDir(t *testing.T) {
+	// The current run's triplet flag must not influence whether stale in-dir
+	// <version>.mod/.info (left by a PRIOR run) get cleaned: triplet=false is
+	// the regression case, where gating the in-dir cleanup on the flag would
+	// re-embed them.
+	for _, triplet := range []bool{true, false} {
+		name := "non-triplet-rerun"
+		if triplet {
+			name = "triplet"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := setupModule(t)
+
+			// Simulate leftovers from a prior (triplet) default-output run.
+			for _, n := range []string{"v1.0.0.zip", "v1.0.0.mod", "v1.0.0.info"} {
+				writeFile(t, filepath.Join(dir, n), "stale")
+			}
+
+			// Output points outside dir, so removing only the output path would
+			// leave the in-dir artifacts to be walked into the archive.
+			out := filepath.Join(t.TempDir(), "v1.0.0.zip")
+
+			if err := Pack(Options{Dir: dir, Version: "v1.0.0", Output: out, Triplet: triplet}); err != nil {
+				t.Fatalf("Pack: %v", err)
+			}
+
+			entries := zipEntries(t, out)
+			for _, e := range entries {
+				base := filepath.Base(e)
+				if base == "v1.0.0.zip" || base == "v1.0.0.mod" || base == "v1.0.0.info" {
+					t.Errorf("zip embeds stale in-dir artifact: %s", e)
+				}
+			}
+
+			// Directly assert the in-dir stale files were removed, not merely
+			// absent from the archive for some unrelated library reason.
+			for _, n := range []string{"v1.0.0.mod", "v1.0.0.info"} {
+				if _, err := os.Stat(filepath.Join(dir, n)); !os.IsNotExist(err) {
+					t.Errorf("stale in-dir %s not removed: stat err = %v", n, err)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteTripletCleansModWhenInfoFails exercises writeTriplet's rollback
+// directly: Pack can't reach it because removeStaleArtifacts pre-clears the
+// sibling paths, but the cleanup branch (remove the .mod when the .info write
+// fails after it) is reachable by calling writeTriplet itself. We force the
+// .info write to fail by pre-creating <version>.info as a directory.
+func TestWriteTripletCleansModWhenInfoFails(t *testing.T) {
+	dir := setupModule(t)
+	outDir := t.TempDir()
+	zipPath := filepath.Join(outDir, "v1.0.0.zip")
+
+	if err := os.Mkdir(filepath.Join(outDir, "v1.0.0.info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := writeTriplet(dir, zipPath, "v1.0.0")
+	if err == nil {
+		t.Fatal("expected error when .info write fails, got nil")
+	}
+
+	// The .mod written before the failure must be cleaned up.
+	if _, statErr := os.Stat(filepath.Join(outDir, "v1.0.0.mod")); !os.IsNotExist(statErr) {
+		t.Errorf(".mod left behind after .info failure: stat err = %v", statErr)
+	}
+}
+
 func TestPackDefaultOutputPath(t *testing.T) {
 	dir := setupModule(t)
 

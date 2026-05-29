@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write # keyless cosign signing via OIDC
 
 jobs:
   goreleaser:
@@ -17,6 +18,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: stable
+      - uses: sigstore/cosign-installer@v3 # provides `cosign` for the signs block
+      - uses: anchore/sbom-action/download-syft@v0 # provides `syft` for the sboms block
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: latest

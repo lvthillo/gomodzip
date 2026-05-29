@@ -23,6 +23,25 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# Generate a CycloneDX SBOM per archive (requires syft on PATH).
+sboms:
+  - artifacts: archive
+
+# Keyless-sign the checksums file with cosign via GitHub OIDC. Signing the
+# checksums covers every artifact transitively, since each archive's hash is
+# listed there. Requires cosign on PATH and `id-token: write` in the workflow.
+signs:
+  - cmd: cosign
+    certificate: '${artifact}.pem'
+    args:
+      - sign-blob
+      - '--output-certificate=${certificate}'
+      - '--output-signature=${signature}'
+      - '${artifact}'
+      - '--yes'
+    artifacts: checksum
+    output: true
+
 changelog:
   sort: asc
   filters:
